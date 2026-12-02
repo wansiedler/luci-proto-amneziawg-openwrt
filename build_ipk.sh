@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 PACKAGE_NAME=luci-proto-amneziawg
-PACKAGE_VERSION="${PACKAGE_VERSION:-0.0.1-2102.1}"
+PACKAGE_VERSION="${PACKAGE_VERSION:-0.0.1-2102.2}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SOURCE_DIR="$SCRIPT_DIR/luci-proto-amneziawg"
 OUTPUT_DIR="$SCRIPT_DIR/dist"

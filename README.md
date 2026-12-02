@@ -2,7 +2,7 @@
 
 LuCI support for [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-openwrt) interfaces on OpenWrt 21.02 based firmware, for example GL.iNet 4.x routers (GL-BE14000, GL-MT6000 and others).
 
-Upstream `luci-proto-amneziawg` needs rpcd with ucode plugin support (OpenWrt 22.03+). On 21.02 the AWG interface shows "Unsupported protocol type" in LuCI. This package fixes that.
+Upstream `luci-proto-amneziawg` does not work on 21.02: its rpcd backend is a ucode plugin (`/usr/share/rpcd/ucode/`), which rpcd on 21.02 does not load, and its status page uses `ui.Table`, which LuCI 21.02 does not have. Without a LuCI protocol package, the AWG interface shows "Unsupported protocol type". This package gives the full edit form, key generation and the status page on 21.02.
 
 ## Changes against upstream
 
@@ -10,6 +10,7 @@ Upstream `luci-proto-amneziawg` needs rpcd with ucode plugin support (OpenWrt 22
 |---|---|---|
 | rpcd backend | ucode plugin `/usr/share/rpcd/ucode/luci.amneziawg` | shell exec plugin `/usr/libexec/rpcd/luci.amneziawg` (jshn) |
 | Status page peer table | `ui.Table` (LuCI 23.05+) | `cbi_update_table` (LuCI 21.02) |
+| Peer name on status page | first config section with the same public key | enabled section; endpoint match wins (providers such as Xeovo use one public key on all servers) |
 | Dependencies | `luci-base`, `amneziawg-tools`, `ucode` | `luci-base`, `amneziawg-tools` |
 
 The protocol form (`protocol/amneziawg.js`), ACL and menu are unchanged from upstream commit `56bf9fe`.
@@ -41,10 +42,14 @@ The package is architecture independent (`Architecture: all`). No SDK needed:
 
 ```sh
 ./build_ipk.sh
-# dist/luci-proto-amneziawg_0.0.1-2102.1_all.ipk
+# dist/luci-proto-amneziawg_0.0.1-2102.2_all.ipk
 ```
 
 `luci-proto-amneziawg/Makefile` still works inside an OpenWrt 21.02 SDK feed.
+
+## Note
+
+Some GL.iNet builds already ship `/usr/libexec/rpcd/luci.amneziawg`. This package replaces that file.
 
 ## Tested on
 
