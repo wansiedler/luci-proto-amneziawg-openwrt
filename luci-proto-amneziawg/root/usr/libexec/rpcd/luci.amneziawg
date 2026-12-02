@@ -1,0 +1,131 @@
+#!/bin/sh
+# rpcd exec backend for luci-proto-amneziawg on OpenWrt 21.02 (no rpcd ucode support).
+
+. /usr/share/libubox/jshn.sh
+. /lib/functions.sh
+
+AWG_BIN=/usr/bin/awg
+FIELD_SEPARATOR="$(printf '\037')"
+
+print_method_list() {
+	json_init
+	json_add_object "generatePsk"
+	json_close_object
+	json_add_object "generateKeyPair"
+	json_close_object
+	json_add_object "getPublicAndPrivateKeyFromPrivate"
+	json_add_string "privkey" "String"
+	json_close_object
+	json_add_object "getWgInstances"
+	json_close_object
+	json_dump
+}
+
+print_key_pair() {
+	local private_key="$1"
+	local public_key
+	public_key="$(printf '%s\n' "$private_key" | "$AWG_BIN" pubkey 2>/dev/null)"
+	json_init
+	json_add_object "keys"
+	json_add_string "priv" "$private_key"
+	json_add_string "pub" "$public_key"
+	json_close_object
+	json_dump
+}
+
+PEER_NAME_MATCH=""
+PEER_KEY_WANTED=""
+
+match_peer_section() {
+	local section="$1" section_public_key section_description
+	config_get section_public_key "$section" public_key
+	[ "$section_public_key" = "$PEER_KEY_WANTED" ] || return 0
+	config_get section_description "$section" description
+	PEER_NAME_MATCH="$section_description"
+}
+
+find_peer_name() {
+	PEER_KEY_WANTED="$2"
+	PEER_NAME_MATCH=""
+	config_foreach match_peer_section "amneziawg_$1"
+}
+
+print_wg_instances() {
+	local dump_output current_interface=""
+	local field_iface field_2 field_3 field_4 field_5 field_6 field_7 field_8 field_9
+	dump_output="$("$AWG_BIN" show all dump 2>/dev/null | tr '\t' '\037')"
+	config_load network
+	json_init
+
+	while IFS="$FIELD_SEPARATOR" read -r field_iface field_2 field_3 field_4 field_5 field_6 field_7 field_8 field_9; do
+		[ -n "$field_iface" ] || continue
+		if [ "$field_iface" != "$current_interface" ]; then
+			if [ -n "$current_interface" ]; then
+				json_close_array
+				json_close_object
+			fi
+			current_interface="$field_iface"
+			json_add_object "$current_interface"
+			json_add_string "name" "$current_interface"
+			json_add_string "public_key" "$field_3"
+			json_add_string "listen_port" "$field_4"
+			json_add_string "fwmark" "$field_5"
+			json_add_array "peers"
+		else
+			find_peer_name "$current_interface" "$field_2"
+			json_add_object ""
+			[ -n "$PEER_NAME_MATCH" ] && json_add_string "name" "$PEER_NAME_MATCH"
+			json_add_string "public_key" "$field_2"
+			json_add_string "endpoint" "$field_4"
+			json_add_array "allowed_ips"
+			if [ "$field_4" != "(none)" ] && [ -n "$field_5" ]; then
+				local allowed_ip_list allowed_ip
+				allowed_ip_list="$(printf '%s' "$field_5" | tr ',' ' ')"
+				for allowed_ip in $allowed_ip_list; do
+					json_add_string "" "$allowed_ip"
+				done
+			fi
+			json_close_array
+			json_add_string "latest_handshake" "$field_6"
+			json_add_string "transfer_rx" "$field_7"
+			json_add_string "transfer_tx" "$field_8"
+			json_add_string "persistent_keepalive" "$field_9"
+			json_close_object
+		fi
+	done <<EOF
+$dump_output
+EOF
+
+	if [ -n "$current_interface" ]; then
+		json_close_array
+		json_close_object
+	fi
+	json_dump
+}
+
+case "$1" in
+	list)
+		print_method_list
+		;;
+	call)
+		case "$2" in
+			generatePsk)
+				json_init
+				json_add_string "psk" "$("$AWG_BIN" genpsk 2>/dev/null)"
+				json_dump
+				;;
+			generateKeyPair)
+				print_key_pair "$("$AWG_BIN" genkey 2>/dev/null)"
+				;;
+			getPublicAndPrivateKeyFromPrivate)
+				read -r request_input
+				json_load "$request_input"
+				json_get_var private_key_input privkey
+				print_key_pair "$private_key_input"
+				;;
+			getWgInstances)
+				print_wg_instances
+				;;
+		esac
+		;;
+esac
