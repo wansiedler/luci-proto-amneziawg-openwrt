@@ -11,6 +11,115 @@ var callGetWgInstances = rpc.declare({
 	method: 'getWgInstances'
 });
 
+var callTestConnection = rpc.declare({
+	object: "luci.amneziawg",
+	method: "testConnection",
+	params: ["iface", "endpoint_host"],
+});
+
+var callActivatePeer = rpc.declare({
+	object: "luci.amneziawg",
+	method: "activatePeer",
+	params: ["iface", "section"],
+});
+
+function renderTestRow(label, ok, text) {
+	var mark = ok === true ? "✅ " : ok === false ? "❌ " : "";
+	return E("div", { class: "tr" }, [
+		E("div", { class: "td left", style: "width:40%" }, [label]),
+		E("div", { class: "td left" }, [mark + text]),
+	]);
+}
+
+function renderConnectionTest(result, peerIsActive) {
+	var rows = [];
+	var exitInfo = {};
+
+	if (!result || result.error) {
+		return E("p", { class: "alert-message warning" }, [
+			_("Test failed: %s").format(result ? result.error : _("no reply")),
+		]);
+	}
+
+	if (peerIsActive) {
+		rows.push(renderTestRow(_("Interface"), result.up, result.up ? _("up") : _("down")));
+
+		if (result.up) {
+			var handshakeAge = +result.handshake_age;
+			rows.push(renderTestRow(
+				_("Latest handshake"),
+				handshakeAge >= 0 && handshakeAge < 180,
+				handshakeAge < 0 ? _("never") : _("%ds ago").format(handshakeAge)
+			));
+			rows.push(renderTestRow(_("Endpoint"), null, result.endpoint || "-"));
+			rows.push(renderTestRow(
+				_("Ping 1.1.1.1 through tunnel"),
+				+result.tunnel_ping_received > 0,
+				_("%d/3 replies").format(+result.tunnel_ping_received) +
+					(result.tunnel_ping_avg_ms ? ", " + result.tunnel_ping_avg_ms + " ms" : "")
+			));
+
+			try { exitInfo = JSON.parse(result.exit_info || "{}"); } catch (e) {}
+
+			if (exitInfo.status == "success") {
+				rows.push(renderTestRow(
+					_("Exit IP"),
+					true,
+					"%s (%s, %s, %s)".format(exitInfo.query, exitInfo.country, exitInfo.city, exitInfo.isp)
+				));
+				rows.push(renderTestRow(
+					_("Datacenter / VPN IP"),
+					exitInfo.hosting ? null : true,
+					exitInfo.hosting
+						? _("yes: some services (for example Google Gemini) may block this IP")
+						: _("no")
+				));
+			} else {
+				rows.push(renderTestRow(_("Exit IP"), false, _("lookup failed")));
+			}
+		}
+	} else {
+		rows.push(E("p", [
+			E("em", [_("This peer is not active. Only the endpoint is checked. Press ▶ to activate the peer for a full test.")]),
+		]));
+	}
+
+	if (result.endpoint_host) {
+		rows.push(renderTestRow(
+			_("Ping endpoint %s").format(result.endpoint_host),
+			+result.endpoint_ping_received > 0 ? true : null,
+			+result.endpoint_ping_received > 0
+				? _("%d/2 replies").format(+result.endpoint_ping_received) +
+					(result.endpoint_ping_avg_ms ? ", " + result.endpoint_ping_avg_ms + " ms" : "")
+				: _("no reply (the server may block ping)")
+		));
+	}
+
+	return E("div", { class: "table" }, rows);
+}
+
+function handleTestConnection(interfaceName, endpointHost, peerIsActive, title) {
+	ui.showModal(title, [E("p", { class: "spinning" }, [_("Testing connection…")])]);
+
+	return callTestConnection(interfaceName, peerIsActive ? null : endpointHost)
+		.then(function (result) {
+			ui.showModal(title, [
+				renderConnectionTest(result, peerIsActive),
+				E("div", { class: "right" }, [
+					E("button", { class: "btn cbi-button", click: ui.hideModal }, [_("Dismiss")]),
+				]),
+			]);
+		})
+		.catch(function (error) {
+			ui.showModal(title, [
+				E("p", { class: "alert-message warning" }, [_("Test failed: %s").format(error)]),
+				E("div", { class: "right" }, [
+					E("button", { class: "btn cbi-button", click: ui.hideModal }, [_("Dismiss")]),
+				]),
+			]);
+		});
+}
+
 function timestampToStr(timestamp) {
 	if (timestamp < 1)
 		return _('Never', 'No AmneziaWG peer handshake yet');
@@ -129,6 +238,12 @@ return view.extend({
 						' · ',
 						E('code', { 'click': '' }, [ ifaces[instanceName].public_key ])
 					])
+				]),
+				E('p', [
+					E('button', {
+						'class': 'btn cbi-button cbi-button-action',
+						'click': ui.createHandlerFn(this, handleTestConnection, instanceName, null, true, _('Test %s').format(instanceName))
+					}, [ _('Test connection') ])
 				]),
 				renderPeerTable(instanceName, ifaces[instanceName].peers)
 			);

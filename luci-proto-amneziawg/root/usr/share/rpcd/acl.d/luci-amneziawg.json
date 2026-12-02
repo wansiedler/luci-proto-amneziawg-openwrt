@@ -3,23 +3,33 @@
 		"description": "Grant access to LuCI AmneziaWG procedures",
 		"read": {
 			"file": {
-				"/usr/bin/qrencode --inline --8bit --type=SVG --output=- -- *": [ "exec" ]
+				"/usr/bin/qrencode --inline --8bit --type=SVG --output=- -- *": [
+					"exec"
+				]
 			},
 			"ubus": {
 				"luci.amneziawg": [
-					"getWgInstances"
+					"getWgInstances",
+					"testConnection",
+					"testEndpoints"
 				]
 			},
-			"uci": [ "network" ]
+			"uci": [
+				"network"
+			]
 		},
 		"write": {
 			"ubus": {
 				"luci.amneziawg": [
 					"generateKeyPair",
 					"getPublicAndPrivateKeyFromPrivate",
-					"generatePsk"
+					"generatePsk",
+					"activatePeer"
 				]
-			}
+			},
+			"uci": [
+				"network"
+			]
 		}
 	}
 }

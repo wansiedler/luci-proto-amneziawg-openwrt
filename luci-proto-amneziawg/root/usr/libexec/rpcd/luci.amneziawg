@@ -18,6 +18,137 @@ print_method_list() {
 	json_close_object
 	json_add_object "getWgInstances"
 	json_close_object
+	json_add_object "testConnection"
+	json_add_string "iface" "String"
+	json_add_string "endpoint_host" "String"
+	json_close_object
+	json_add_object "testEndpoints"
+	json_add_string "iface" "String"
+	json_close_object
+	json_add_object "activatePeer"
+	json_add_string "iface" "String"
+	json_add_string "section" "String"
+	json_close_object
+	json_dump
+}
+
+is_safe_name() {
+	case "$1" in
+		""|*[!A-Za-z0-9_]*) return 1 ;;
+	esac
+	return 0
+}
+
+is_safe_host() {
+	case "$1" in
+		""|*[!A-Za-z0-9._:-]*) return 1 ;;
+	esac
+	return 0
+}
+
+print_error() {
+	json_init
+	json_add_string "error" "$1"
+	json_dump
+}
+
+add_ping_result() {
+	local result_prefix="$1" ping_output packets_received average_ms
+	shift
+	ping_output="$(ping "$@" 2>/dev/null)"
+	packets_received="$(printf '%s\n' "$ping_output" | sed -n 's/.* \([0-9]*\) packets received.*/\1/p')"
+	average_ms="$(printf '%s\n' "$ping_output" | sed -n 's#.*min/avg/max[^=]*= *[0-9.]*/\([0-9.]*\)/.*#\1#p')"
+	json_add_int "${result_prefix}_received" "${packets_received:-0}"
+	json_add_string "${result_prefix}_avg_ms" "$average_ms"
+}
+
+print_connection_test() {
+	local interface_name="$1" endpoint_host="$2"
+	local handshake_line latest_handshake=0 handshake_epoch now_epoch exit_info
+	json_init
+	json_add_string "iface" "$interface_name"
+	now_epoch="$(date +%s)"
+	if "$AWG_BIN" show "$interface_name" >/dev/null 2>&1; then
+		json_add_boolean "up" 1
+		for handshake_epoch in $("$AWG_BIN" show "$interface_name" latest-handshakes 2>/dev/null | awk '{print $2}'); do
+			[ "$handshake_epoch" -gt "$latest_handshake" ] && latest_handshake="$handshake_epoch"
+		done
+		if [ "$latest_handshake" -gt 0 ]; then
+			json_add_int "handshake_age" "$((now_epoch - latest_handshake))"
+		else
+			json_add_int "handshake_age" -1
+		fi
+		json_add_string "endpoint" "$("$AWG_BIN" show "$interface_name" endpoints 2>/dev/null | awk '{print $2; exit}')"
+		add_ping_result "tunnel_ping" -c 3 -W 2 -I "$interface_name" 1.1.1.1
+		exit_info="$(uclient-fetch -q -T 5 -O - 'http://ip-api.com/json/?fields=status,query,country,city,isp,hosting' 2>/dev/null)"
+		json_add_string "exit_info" "$exit_info"
+	else
+		json_add_boolean "up" 0
+	fi
+	if [ -n "$endpoint_host" ]; then
+		json_add_string "endpoint_host" "$endpoint_host"
+		add_ping_result "endpoint_ping" -c 2 -W 2 "$endpoint_host"
+	fi
+	json_dump
+}
+
+print_endpoint_tests() {
+	local interface_name="$1" result_dir section_name endpoint_host
+	local section_description section_disabled ping_output packets_received average_ms
+	result_dir="$(mktemp -d /tmp/awg-endpoint-test.XXXXXX)"
+	for section_name in $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_]*\)=amneziawg_${interface_name}\$/\1/p"); do
+		endpoint_host="$(uci -q get "network.$section_name.endpoint_host")"
+		is_safe_host "$endpoint_host" || continue
+		( ping -c 3 -W 2 "$endpoint_host" > "$result_dir/$section_name" 2>/dev/null ) &
+	done
+	wait
+	json_init
+	json_add_array "peers"
+	for section_name in $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_]*\)=amneziawg_${interface_name}\$/\1/p"); do
+		endpoint_host="$(uci -q get "network.$section_name.endpoint_host")"
+		section_description="$(uci -q get "network.$section_name.description")"
+		section_disabled="$(uci -q get "network.$section_name.disabled")"
+		ping_output=""
+		[ -f "$result_dir/$section_name" ] && ping_output="$(cat "$result_dir/$section_name")"
+		packets_received="$(printf '%s\n' "$ping_output" | sed -n 's/.* \([0-9]*\) packets received.*/\1/p')"
+		average_ms="$(printf '%s\n' "$ping_output" | sed -n 's#.*min/avg/max[^=]*= *[0-9.]*/\([0-9.]*\)/.*#\1#p')"
+		json_add_object ""
+		json_add_string "section" "$section_name"
+		json_add_string "description" "$section_description"
+		json_add_string "endpoint_host" "$endpoint_host"
+		json_add_boolean "active" "$([ "$section_disabled" = "1" ] && echo 0 || echo 1)"
+		json_add_int "received" "${packets_received:-0}"
+		json_add_string "avg_ms" "$average_ms"
+		json_close_object
+	done
+	json_close_array
+	rm -rf "$result_dir"
+	json_dump
+}
+
+activate_peer() {
+	local interface_name="$1" wanted_section="$2" section_name section_found=0
+	[ "$(uci -q get "network.$wanted_section")" = "amneziawg_$interface_name" ] || {
+		print_error "peer section not found"
+		return
+	}
+	for section_name in $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_]*\)=amneziawg_${interface_name}\$/\1/p"); do
+		if [ "$section_name" = "$wanted_section" ]; then
+			uci -q delete "network.$section_name.disabled"
+			section_found=1
+		else
+			uci set "network.$section_name.disabled=1"
+		fi
+	done
+	[ "$section_found" = 1 ] || {
+		print_error "peer section not found"
+		return
+	}
+	uci commit network
+	( sleep 1; ifup "$interface_name" ) >/dev/null 2>&1 </dev/null &
+	json_init
+	json_add_boolean "ok" 1
+	json_add_string "active" "$wanted_section"
 	json_dump
 }
 
@@ -141,6 +272,40 @@ case "$1" in
 				;;
 			getWgInstances)
 				print_wg_instances
+				;;
+			testConnection)
+				read -r request_input
+				json_load "$request_input"
+				json_get_var interface_name iface
+				json_get_var endpoint_host endpoint_host
+				if ! is_safe_name "$interface_name"; then
+					print_error "invalid interface name"
+				elif [ -n "$endpoint_host" ] && ! is_safe_host "$endpoint_host"; then
+					print_error "invalid endpoint host"
+				else
+					print_connection_test "$interface_name" "$endpoint_host"
+				fi
+				;;
+			testEndpoints)
+				read -r request_input
+				json_load "$request_input"
+				json_get_var interface_name iface
+				if is_safe_name "$interface_name"; then
+					print_endpoint_tests "$interface_name"
+				else
+					print_error "invalid interface name"
+				fi
+				;;
+			activatePeer)
+				read -r request_input
+				json_load "$request_input"
+				json_get_var interface_name iface
+				json_get_var section_name section
+				if is_safe_name "$interface_name" && is_safe_name "$section_name"; then
+					activate_peer "$interface_name" "$section_name"
+				else
+					print_error "invalid interface or section name"
+				fi
 				;;
 		esac
 		;;

@@ -34,6 +34,9 @@ Or use LuCI → System → Software → Upload Package.
 After install, reload the browser page. You get:
 
 - Network → Interfaces: AWG interfaces with full edit form
+- Peers tab: ▶ button activates one peer, disables all other peers of the interface and restarts it (useful for providers with one config per server)
+- Peers tab and Status page: **Test** button checks handshake age, ping through the tunnel, exit IP with country and a datacenter/VPN flag; for an inactive peer it pings the endpoint
+- Peers tab: **Test all** pings every peer endpoint in parallel and lists them by latency, with ▶ to switch to the fastest
 - Status → AmneziaWG: instances, peers, handshake, traffic
 
 ## Build
@@ -42,7 +45,7 @@ The package is architecture independent (`Architecture: all`). No SDK needed:
 
 ```sh
 ./build_ipk.sh
-# dist/luci-proto-amneziawg_0.0.1-2102.2_all.ipk
+# dist/luci-proto-amneziawg_0.0.3-2102.1_all.ipk
 ```
 
 `luci-proto-amneziawg/Makefile` still works inside an OpenWrt 21.02 SDK feed.

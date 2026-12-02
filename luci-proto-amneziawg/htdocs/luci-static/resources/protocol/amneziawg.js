@@ -27,6 +27,204 @@ var generatePsk = rpc.declare({
 	expect: { psk: "" },
 });
 
+var callTestConnection = rpc.declare({
+	object: "luci.amneziawg",
+	method: "testConnection",
+	params: ["iface", "endpoint_host"],
+});
+
+var callActivatePeer = rpc.declare({
+	object: "luci.amneziawg",
+	method: "activatePeer",
+	params: ["iface", "section"],
+});
+
+function renderTestRow(label, ok, text) {
+	var mark = ok === true ? "✅ " : ok === false ? "❌ " : "";
+	return E("div", { class: "tr" }, [
+		E("div", { class: "td left", style: "width:40%" }, [label]),
+		E("div", { class: "td left" }, [mark + text]),
+	]);
+}
+
+function renderConnectionTest(result, peerIsActive) {
+	var rows = [];
+	var exitInfo = {};
+
+	if (!result || result.error) {
+		return E("p", { class: "alert-message warning" }, [
+			_("Test failed: %s").format(result ? result.error : _("no reply")),
+		]);
+	}
+
+	if (peerIsActive) {
+		rows.push(renderTestRow(_("Interface"), result.up, result.up ? _("up") : _("down")));
+
+		if (result.up) {
+			var handshakeAge = +result.handshake_age;
+			rows.push(renderTestRow(
+				_("Latest handshake"),
+				handshakeAge >= 0 && handshakeAge < 180,
+				handshakeAge < 0 ? _("never") : _("%ds ago").format(handshakeAge)
+			));
+			rows.push(renderTestRow(_("Endpoint"), null, result.endpoint || "-"));
+			rows.push(renderTestRow(
+				_("Ping 1.1.1.1 through tunnel"),
+				+result.tunnel_ping_received > 0,
+				_("%d/3 replies").format(+result.tunnel_ping_received) +
+					(result.tunnel_ping_avg_ms ? ", " + result.tunnel_ping_avg_ms + " ms" : "")
+			));
+
+			try { exitInfo = JSON.parse(result.exit_info || "{}"); } catch (e) {}
+
+			if (exitInfo.status == "success") {
+				rows.push(renderTestRow(
+					_("Exit IP"),
+					true,
+					"%s (%s, %s, %s)".format(exitInfo.query, exitInfo.country, exitInfo.city, exitInfo.isp)
+				));
+				rows.push(renderTestRow(
+					_("Datacenter / VPN IP"),
+					exitInfo.hosting ? null : true,
+					exitInfo.hosting
+						? _("yes: some services (for example Google Gemini) may block this IP")
+						: _("no")
+				));
+			} else {
+				rows.push(renderTestRow(_("Exit IP"), false, _("lookup failed")));
+			}
+		}
+	} else {
+		rows.push(E("p", [
+			E("em", [_("This peer is not active. Only the endpoint is checked. Press ▶ to activate the peer for a full test.")]),
+		]));
+	}
+
+	if (result.endpoint_host) {
+		rows.push(renderTestRow(
+			_("Ping endpoint %s").format(result.endpoint_host),
+			+result.endpoint_ping_received > 0 ? true : null,
+			+result.endpoint_ping_received > 0
+				? _("%d/2 replies").format(+result.endpoint_ping_received) +
+					(result.endpoint_ping_avg_ms ? ", " + result.endpoint_ping_avg_ms + " ms" : "")
+				: _("no reply (the server may block ping)")
+		));
+	}
+
+	return E("div", { class: "table" }, rows);
+}
+
+function handleTestConnection(interfaceName, endpointHost, peerIsActive, title) {
+	ui.showModal(title, [E("p", { class: "spinning" }, [_("Testing connection…")])]);
+
+	return callTestConnection(interfaceName, peerIsActive ? null : endpointHost)
+		.then(function (result) {
+			ui.showModal(title, [
+				renderConnectionTest(result, peerIsActive),
+				E("div", { class: "right" }, [
+					E("button", { class: "btn cbi-button", click: ui.hideModal }, [_("Dismiss")]),
+				]),
+			]);
+		})
+		.catch(function (error) {
+			ui.showModal(title, [
+				E("p", { class: "alert-message warning" }, [_("Test failed: %s").format(error)]),
+				E("div", { class: "right" }, [
+					E("button", { class: "btn cbi-button", click: ui.hideModal }, [_("Dismiss")]),
+				]),
+			]);
+		});
+}
+
+var callTestEndpoints = rpc.declare({
+	object: "luci.amneziawg",
+	method: "testEndpoints",
+	params: ["iface"],
+});
+
+function handleTestAllPeers(interfaceName) {
+	var title = _("Test all peers of %s").format(interfaceName);
+	ui.showModal(title, [E("p", { class: "spinning" }, [_("Pinging all endpoints\u2026")])]);
+
+	return callTestEndpoints(interfaceName).then(function (result) {
+		var peers = (result && result.peers) || [];
+
+		peers.sort(function (a, b) {
+			var aTime = a.received > 0 ? +a.avg_ms : Infinity;
+			var bTime = b.received > 0 ? +b.avg_ms : Infinity;
+			return aTime - bTime;
+		});
+
+		var rows = [E("tr", { class: "tr table-titles" }, [
+			E("th", { class: "th" }, [_("Peer")]),
+			E("th", { class: "th" }, [_("Endpoint")]),
+			E("th", { class: "th" }, [_("Ping")]),
+			E("th", { class: "th" }, [""]),
+		])];
+
+		peers.forEach(function (peer) {
+			var pingText = peer.received > 0
+				? "%s ms (%d/3)".format(peer.avg_ms, peer.received)
+				: _("no reply");
+
+			rows.push(E("tr", { class: "tr" }, [
+				E("td", { class: "td" }, [
+					peer.description || peer.section,
+					peer.active ? E("strong", [" \u25CF " + _("active")]) : "",
+				]),
+				E("td", { class: "td" }, [peer.endpoint_host || "-"]),
+				E("td", { class: "td" }, [pingText]),
+				E("td", { class: "td" }, [
+					peer.active ? "" : E("button", {
+						class: "btn cbi-button cbi-button-apply",
+						title: _("Activate this peer and disable all others"),
+						click: ui.createHandlerFn(this, handleActivatePeer, interfaceName, peer.section, peer.description),
+					}, ["\u25B6"]),
+				]),
+			]));
+		});
+
+		ui.showModal(title, [
+			E("p", [_("Ping to each endpoint from the router, sorted by time. Some servers do not answer ping.")]),
+			E("table", { class: "table" }, rows),
+			E("div", { class: "right" }, [
+				E("button", { class: "btn cbi-button", click: ui.hideModal }, [_("Dismiss")]),
+			]),
+		]);
+	}).catch(function (error) {
+		ui.showModal(title, [
+			E("p", { class: "alert-message warning" }, [_("Test failed: %s").format(error)]),
+			E("div", { class: "right" }, [
+				E("button", { class: "btn cbi-button", click: ui.hideModal }, [_("Dismiss")]),
+			]),
+		]);
+	});
+}
+
+function handleActivatePeer(interfaceName, sectionId, peerName) {
+	ui.showModal(_("Activate peer"), [
+		E("p", [_("Activate %s? All other peers of %s are disabled and the interface restarts. Unsaved changes in this form are lost.").format(peerName || sectionId, interfaceName)]),
+		E("div", { class: "right" }, [
+			E("button", { class: "btn cbi-button", click: ui.hideModal }, [_("Cancel")]),
+			" ",
+			E("button", {
+				class: "btn cbi-button cbi-button-apply",
+				click: ui.createHandlerFn(this, function () {
+					return callActivatePeer(interfaceName, sectionId).then(function (result) {
+						if (!result || result.error) {
+							ui.hideModal();
+							ui.addNotification(null, E("p", [_("Activation failed: %s").format(result ? result.error : _("no reply"))]), "danger");
+							return;
+						}
+						ui.showModal(_("Activate peer"), [E("p", { class: "spinning" }, [_("Restarting %s…").format(interfaceName)])]);
+						window.setTimeout(function () { window.location.reload(); }, 4000);
+					});
+				}),
+			}, [_("Activate")]),
+		]),
+	]);
+}
+
 var qrIcon =
 	'<svg viewBox="0 0 29 29" xmlns="http://www.w3.org/2000/svg"><path fill="#fff" d="M0 0h29v29H0z"/><path d="M4 4h1v1H4zM5 4h1v1H5zM6 4h1v1H6zM7 4h1v1H7zM8 4h1v1H8zM9 4h1v1H9zM10 4h1v1h-1zM12 4h1v1h-1zM13 4h1v1h-1zM14 4h1v1h-1zM15 4h1v1h-1zM16 4h1v1h-1zM18 4h1v1h-1zM19 4h1v1h-1zM20 4h1v1h-1zM21 4h1v1h-1zM22 4h1v1h-1zM23 4h1v1h-1zM24 4h1v1h-1zM4 5h1v1H4zM10 5h1v1h-1zM12 5h1v1h-1zM14 5h1v1h-1zM16 5h1v1h-1zM18 5h1v1h-1zM24 5h1v1h-1zM4 6h1v1H4zM6 6h1v1H6zM7 6h1v1H7zM8 6h1v1H8zM10 6h1v1h-1zM12 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM21 6h1v1h-1zM22 6h1v1h-1zM24 6h1v1h-1zM4 7h1v1H4zM6 7h1v1H6zM7 7h1v1H7zM8 7h1v1H8zM10 7h1v1h-1zM12 7h1v1h-1zM13 7h1v1h-1zM14 7h1v1h-1zM15 7h1v1h-1zM18 7h1v1h-1zM20 7h1v1h-1zM21 7h1v1h-1zM22 7h1v1h-1zM24 7h1v1h-1zM4 8h1v1H4zM6 8h1v1H6zM7 8h1v1H7zM8 8h1v1H8zM10 8h1v1h-1zM16 8h1v1h-1zM18 8h1v1h-1zM20 8h1v1h-1zM21 8h1v1h-1zM22 8h1v1h-1zM24 8h1v1h-1zM4 9h1v1H4zM10 9h1v1h-1zM12 9h1v1h-1zM13 9h1v1h-1zM15 9h1v1h-1zM18 9h1v1h-1zM24 9h1v1h-1zM4 10h1v1H4zM5 10h1v1H5zM6 10h1v1H6zM7 10h1v1H7zM8 10h1v1H8zM9 10h1v1H9zM10 10h1v1h-1zM12 10h1v1h-1zM14 10h1v1h-1zM16 10h1v1h-1zM18 10h1v1h-1zM19 10h1v1h-1zM20 10h1v1h-1zM21 10h1v1h-1zM22 10h1v1h-1zM23 10h1v1h-1zM24 10h1v1h-1zM13 11h1v1h-1zM14 11h1v1h-1zM15 11h1v1h-1zM16 11h1v1h-1zM4 12h1v1H4zM5 12h1v1H5zM8 12h1v1H8zM9 12h1v1H9zM10 12h1v1h-1zM13 12h1v1h-1zM15 12h1v1h-1zM19 12h1v1h-1zM21 12h1v1h-1zM22 12h1v1h-1zM23 12h1v1h-1zM24 12h1v1h-1zM5 13h1v1H5zM6 13h1v1H6zM8 13h1v1H8zM11 13h1v1h-1zM13 13h1v1h-1zM14 13h1v1h-1zM15 13h1v1h-1zM16 13h1v1h-1zM19 13h1v1h-1zM22 13h1v1h-1zM4 14h1v1H4zM5 14h1v1H5zM9 14h1v1H9zM10 14h1v1h-1zM11 14h1v1h-1zM15 14h1v1h-1zM18 14h1v1h-1zM19 14h1v1h-1zM20 14h1v1h-1zM21 14h1v1h-1zM22 14h1v1h-1zM23 14h1v1h-1zM7 15h1v1H7zM8 15h1v1H8zM9 15h1v1H9zM11 15h1v1h-1zM12 15h1v1h-1zM13 15h1v1h-1zM17 15h1v1h-1zM18 15h1v1h-1zM20 15h1v1h-1zM21 15h1v1h-1zM23 15h1v1h-1zM4 16h1v1H4zM6 16h1v1H6zM10 16h1v1h-1zM11 16h1v1h-1zM13 16h1v1h-1zM14 16h1v1h-1zM16 16h1v1h-1zM17 16h1v1h-1zM18 16h1v1h-1zM22 16h1v1h-1zM23 16h1v1h-1zM24 16h1v1h-1zM12 17h1v1h-1zM16 17h1v1h-1zM17 17h1v1h-1zM18 17h1v1h-1zM4 18h1v1H4zM5 18h1v1H5zM6 18h1v1H6zM7 18h1v1H7zM8 18h1v1H8zM9 18h1v1H9zM10 18h1v1h-1zM14 18h1v1h-1zM16 18h1v1h-1zM17 18h1v1h-1zM21 18h1v1h-1zM22 18h1v1h-1zM23 18h1v1h-1zM4 19h1v1H4zM10 19h1v1h-1zM12 19h1v1h-1zM13 19h1v1h-1zM15 19h1v1h-1zM16 19h1v1h-1zM19 19h1v1h-1zM21 19h1v1h-1zM23 19h1v1h-1zM24 19h1v1h-1zM4 20h1v1H4zM6 20h1v1H6zM7 20h1v1H7zM8 20h1v1H8zM10 20h1v1h-1zM12 20h1v1h-1zM13 20h1v1h-1zM15 20h1v1h-1zM18 20h1v1h-1zM19 20h1v1h-1zM20 20h1v1h-1zM22 20h1v1h-1zM23 20h1v1h-1zM24 20h1v1h-1zM4 21h1v1H4zM6 21h1v1H6zM7 21h1v1H7zM8 21h1v1H8zM10 21h1v1h-1zM13 21h1v1h-1zM15 21h1v1h-1zM16 21h1v1h-1zM19 21h1v1h-1zM21 21h1v1h-1zM23 21h1v1h-1zM24 21h1v1h-1zM4 22h1v1H4zM6 22h1v1H6zM7 22h1v1H7zM8 22h1v1H8zM10 22h1v1h-1zM13 22h1v1h-1zM15 22h1v1h-1zM18 22h1v1h-1zM19 22h1v1h-1zM20 22h1v1h-1zM21 22h1v1h-1zM22 22h1v1h-1zM4 23h1v1H4zM10 23h1v1h-1zM12 23h1v1h-1zM13 23h1v1h-1zM14 23h1v1h-1zM17 23h1v1h-1zM18 23h1v1h-1zM20 23h1v1h-1zM22 23h1v1h-1zM4 24h1v1H4zM5 24h1v1H5zM6 24h1v1H6zM7 24h1v1H7zM8 24h1v1H8zM9 24h1v1H9zM10 24h1v1h-1zM12 24h1v1h-1zM13 24h1v1h-1zM14 24h1v1h-1zM16 24h1v1h-1zM17 24h1v1h-1zM18 24h1v1h-1zM22 24h1v1h-1zM24 24h1v1h-1z"/></svg>';
 
@@ -427,6 +625,33 @@ return network.registerProtocol("amneziawg", {
 		ss.addbtntitle = _("Add peer");
 		ss.nodescriptions = true;
 		ss.modaltitle = _("Edit peer");
+
+		var interfaceName = s.section;
+
+		ss.renderRowActions = function (section_id) {
+			var actionsCell = form.GridSection.prototype.renderRowActions.call(this, section_id);
+			var buttonBox = actionsCell.lastElementChild || actionsCell;
+			var peerIsActive = uci.get("network", section_id, "disabled") != "1";
+			var peerName = uci.get("network", section_id, "description") || section_id;
+			var endpointHost = uci.get("network", section_id, "endpoint_host");
+
+			var testButton = E("button", {
+				class: "cbi-button cbi-button-neutral",
+				title: _("Test connection"),
+				click: ui.createHandlerFn(this, handleTestConnection, interfaceName, endpointHost, peerIsActive, _("Test %s").format(peerName)),
+			}, [_("Test")]);
+
+			var playButton = E("button", {
+				class: "cbi-button " + (peerIsActive ? "cbi-button-neutral" : "cbi-button-apply"),
+				title: peerIsActive ? _("Active peer") : _("Activate this peer and disable all others"),
+				disabled: peerIsActive || this.map.readonly ? "" : null,
+				click: ui.createHandlerFn(this, handleActivatePeer, interfaceName, section_id, peerName),
+			}, [peerIsActive ? "\u25CF" : "\u25B6"]);
+
+			buttonBox.insertBefore(testButton, buttonBox.firstChild);
+			buttonBox.insertBefore(playButton, buttonBox.firstChild);
+			return actionsCell;
+		};
 
 		ss.handleDragConfig = function (ev) {
 			ev.stopPropagation();
@@ -877,6 +1102,13 @@ return network.registerProtocol("amneziawg", {
 					},
 					[_("Import configuration as peer…")]
 				)
+			);
+
+			nodes.appendChild(
+				E("button", {
+					class: "btn cbi-button-action",
+					click: ui.createHandlerFn(this, handleTestAllPeers, interfaceName),
+				}, [_("Test all")])
 			);
 
 			return nodes;
