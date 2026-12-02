@@ -142,50 +142,72 @@ var callTestEndpoints = rpc.declare({
 	params: ["iface"],
 });
 
+function scorePeer(peer) {
+	var sent = +peer.sent || 0;
+	var received = +peer.received || 0;
+
+	peer.loss_pct = sent > 0 ? Math.round((sent - received) * 100 / sent) : 100;
+	peer.jitter_ms = received > 0 ? (+peer.max_ms) - (+peer.min_ms) : NaN;
+	peer.score = received > 0 ? (+peer.avg_ms) + 2 * peer.jitter_ms + 5 * peer.loss_pct : Infinity;
+	return peer;
+}
+
 function handleTestAllPeers(interfaceName) {
 	var title = _("Test all peers of %s").format(interfaceName);
-	ui.showModal(title, [E("p", { class: "spinning" }, [_("Pinging all endpoints\u2026")])]);
+	ui.showModal(title, [E("p", { class: "spinning" }, [_("Pinging all endpoints (5 packets each)…")])]);
 
 	return callTestEndpoints(interfaceName).then(function (result) {
-		var peers = (result && result.peers) || [];
+		var peers = ((result && result.peers) || []).map(scorePeer);
+		var geoByIp = {};
 
-		peers.sort(function (a, b) {
-			var aTime = a.received > 0 ? +a.avg_ms : Infinity;
-			var bTime = b.received > 0 ? +b.avg_ms : Infinity;
-			return aTime - bTime;
-		});
+		try {
+			JSON.parse(result.geo || "[]").forEach(function (geo) { geoByIp[geo.query] = geo; });
+		} catch (e) {}
+
+		peers.sort(function (a, b) { return a.score == b.score ? 0 : (a.score < b.score ? -1 : 1); });
 
 		var rows = [E("tr", { class: "tr table-titles" }, [
+			E("th", { class: "th" }, ["#"]),
 			E("th", { class: "th" }, [_("Peer")]),
-			E("th", { class: "th" }, [_("Endpoint")]),
-			E("th", { class: "th" }, [_("Ping")]),
+			E("th", { class: "th" }, [_("Location")]),
+			E("th", { class: "th" }, [_("Avg")]),
+			E("th", { class: "th" }, [_("Jitter")]),
+			E("th", { class: "th" }, [_("Loss")]),
+			E("th", { class: "th" }, [_("Score")]),
 			E("th", { class: "th" }, [""]),
 		])];
 
-		peers.forEach(function (peer) {
-			var pingText = peer.received > 0
-				? "%s ms (%d/3)".format(peer.avg_ms, peer.received)
-				: _("no reply");
+		peers.forEach(function (peer, index) {
+			var geo = geoByIp[peer.endpoint_ip] || {};
+			var reachable = isFinite(peer.score);
+			var isBest = index == 0 && reachable;
+			var location = geo.countryCode
+				? "%s %s%s".format(geo.countryCode, geo.city || "", geo.hosting ? " (DC)" : "")
+				: (peer.endpoint_ip || "-");
 
-			rows.push(E("tr", { class: "tr" }, [
+			rows.push(E("tr", { class: "tr", style: isBest ? "font-weight:bold" : "" }, [
+				E("td", { class: "td" }, [reachable ? String(index + 1) : "-"]),
 				E("td", { class: "td" }, [
-					peer.description || peer.section,
-					peer.active ? E("strong", [" \u25CF " + _("active")]) : "",
+					(isBest ? "★ " : "") + (peer.description || peer.section),
+					peer.active ? E("span", { class: "ifacebadge" }, ["● " + _("active")]) : "",
 				]),
-				E("td", { class: "td" }, [peer.endpoint_host || "-"]),
-				E("td", { class: "td" }, [pingText]),
+				E("td", { class: "td", title: peer.endpoint_ip || "" }, [location]),
+				E("td", { class: "td" }, [reachable ? peer.avg_ms + " ms" : "-"]),
+				E("td", { class: "td" }, [reachable ? peer.jitter_ms.toFixed(1) + " ms" : "-"]),
+				E("td", { class: "td" }, [reachable ? peer.loss_pct + " %" : _("no reply")]),
+				E("td", { class: "td" }, [reachable ? peer.score.toFixed(0) : "-"]),
 				E("td", { class: "td" }, [
 					peer.active ? "" : E("button", {
 						class: "btn cbi-button cbi-button-apply",
 						title: _("Activate this peer and disable all others"),
 						click: ui.createHandlerFn(this, handleActivatePeer, interfaceName, peer.section, peer.description),
-					}, ["\u25B6"]),
+					}, ["▶"]),
 				]),
 			]));
 		});
 
 		ui.showModal(title, [
-			E("p", [_("Ping to each endpoint from the router, sorted by time. Some servers do not answer ping.")]),
+			E("p", [_("Router pings each endpoint 5 times. Score = Avg + 2 × Jitter + 5 × Loss %; lower is better. Jitter = max − min. (DC) = datacenter IP, some services (for example Google Gemini) may block it; check the exit IP with Test after switching.")]),
 			E("table", { class: "table" }, rows),
 			E("div", { class: "right" }, [
 				E("button", { class: "btn cbi-button", click: ui.hideModal }, [_("Dismiss")]),

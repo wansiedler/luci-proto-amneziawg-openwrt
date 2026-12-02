@@ -93,37 +93,53 @@ print_connection_test() {
 }
 
 print_endpoint_tests() {
-	local interface_name="$1" result_dir section_name endpoint_host
-	local section_description section_disabled ping_output packets_received average_ms
+	local interface_name="$1" result_dir section_name endpoint_host endpoint_ip_list endpoint_ip
+	local section_description section_disabled ping_output
 	result_dir="$(mktemp -d /tmp/awg-endpoint-test.XXXXXX)"
 	for section_name in $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_]*\)=amneziawg_${interface_name}\$/\1/p"); do
 		endpoint_host="$(uci -q get "network.$section_name.endpoint_host")"
 		is_safe_host "$endpoint_host" || continue
-		( ping -c 3 -W 2 "$endpoint_host" > "$result_dir/$section_name" 2>/dev/null ) &
+		( ping -c 5 -W 2 "$endpoint_host" > "$result_dir/$section_name" 2>/dev/null ) &
 	done
 	wait
 	json_init
 	json_add_array "peers"
+	endpoint_ip_list=""
 	for section_name in $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_]*\)=amneziawg_${interface_name}\$/\1/p"); do
 		endpoint_host="$(uci -q get "network.$section_name.endpoint_host")"
 		section_description="$(uci -q get "network.$section_name.description")"
 		section_disabled="$(uci -q get "network.$section_name.disabled")"
 		ping_output=""
 		[ -f "$result_dir/$section_name" ] && ping_output="$(cat "$result_dir/$section_name")"
-		packets_received="$(printf '%s\n' "$ping_output" | sed -n 's/.* \([0-9]*\) packets received.*/\1/p')"
-		average_ms="$(printf '%s\n' "$ping_output" | sed -n 's#.*min/avg/max[^=]*= *[0-9.]*/\([0-9.]*\)/.*#\1#p')"
+		endpoint_ip="$(printf '%s\n' "$ping_output" | sed -n '1s/^PING [^ ]* (\([0-9a-fA-F.:]*\)).*/\1/p')"
+		[ -n "$endpoint_ip" ] && endpoint_ip_list="$endpoint_ip_list $endpoint_ip"
 		json_add_object ""
 		json_add_string "section" "$section_name"
 		json_add_string "description" "$section_description"
 		json_add_string "endpoint_host" "$endpoint_host"
+		json_add_string "endpoint_ip" "$endpoint_ip"
 		json_add_boolean "active" "$([ "$section_disabled" = "1" ] && echo 0 || echo 1)"
-		json_add_int "received" "${packets_received:-0}"
-		json_add_string "avg_ms" "$average_ms"
+		json_add_int "sent" "$(printf '%s\n' "$ping_output" | sed -n 's/^\([0-9]*\) packets transmitted.*/\1/p' | head -n1)"
+		json_add_int "received" "$(printf '%s\n' "$ping_output" | sed -n 's/.* \([0-9]*\) packets received.*/\1/p' | head -n1)"
+		json_add_string "min_ms" "$(printf '%s\n' "$ping_output" | sed -n 's#.*min/avg/max[^=]*= *\([0-9.]*\)/.*#\1#p')"
+		json_add_string "avg_ms" "$(printf '%s\n' "$ping_output" | sed -n 's#.*min/avg/max[^=]*= *[0-9.]*/\([0-9.]*\)/.*#\1#p')"
+		json_add_string "max_ms" "$(printf '%s\n' "$ping_output" | sed -n 's#.*min/avg/max[^=]*= *[0-9.]*/[0-9.]*/\([0-9.]*\).*#\1#p')"
 		json_close_object
 	done
 	json_close_array
+	json_add_string "geo" "$(fetch_geo_info $endpoint_ip_list)"
 	rm -rf "$result_dir"
 	json_dump
+}
+
+fetch_geo_info() {
+	local request_body="" endpoint_ip
+	[ "$#" -gt 0 ] || return 0
+	for endpoint_ip in $(printf '%s\n' "$@" | sort -u); do
+		request_body="${request_body:+$request_body,}\"$endpoint_ip\""
+	done
+	uclient-fetch -q -T 5 -O - --post-data="[$request_body]" \
+		'http://ip-api.com/batch?fields=query,country,countryCode,city,isp,hosting' 2>/dev/null
 }
 
 activate_peer() {

@@ -36,7 +36,7 @@ After install, reload the browser page. You get:
 - Network → Interfaces: AWG interfaces with full edit form
 - Peers tab: ▶ button activates one peer, disables all other peers of the interface and restarts it (useful for providers with one config per server)
 - Peers tab and Status page: **Test** button checks handshake age, ping through the tunnel, exit IP with country and a datacenter/VPN flag; for an inactive peer it pings the endpoint
-- Peers tab: **Test all** pings every peer endpoint in parallel and lists them by latency, with ▶ to switch to the fastest
+- Peers tab: **Test all** pings every peer endpoint 5 times in parallel and ranks them by score (avg + 2 × jitter + 5 × loss %), with location and a datacenter flag per endpoint, and ▶ to switch
 - Status → AmneziaWG: instances, peers, handshake, traffic
 
 ## Build
@@ -45,7 +45,7 @@ The package is architecture independent (`Architecture: all`). No SDK needed:
 
 ```sh
 ./build_ipk.sh
-# dist/luci-proto-amneziawg_0.0.3-2102.1_all.ipk
+# dist/luci-proto-amneziawg_0.0.4-2102.1_all.ipk
 ```
 
 `luci-proto-amneziawg/Makefile` still works inside an OpenWrt 21.02 SDK feed.
