@@ -27,22 +27,22 @@ The protocol form (`protocol/amneziawg.js`), ACL and menu are unchanged from ups
 On the router (SSH):
 
 ```sh
-wget -qO- https://wansiedler.github.io/luci-proto-amneziawg-openwrt/install.sh | sh
+wget -qO- https://wansiedler.com/luci-proto-amneziawg-openwrt/install.sh | sh
 ```
 
 It adds the opkg feed below (and its signing key), runs `opkg update` and installs the package. Later versions then come with `opkg upgrade luci-proto-amneziawg`.
 
 ### Custom feed (GL.iNet Applications → Plug-ins)
 
-Feed URL: `https://wansiedler.github.io/luci-proto-amneziawg-openwrt`
+Feed URL: `https://wansiedler.com/luci-proto-amneziawg-openwrt`
 
 - GL.iNet admin panel: Applications → Plug-ins → Manage Sources, add name `luci_amneziawg` and the URL above, Apply, Refresh, then install `luci-proto-amneziawg`.
-- Plain OpenWrt: add `src/gz luci_amneziawg https://wansiedler.github.io/luci-proto-amneziawg-openwrt` to `/etc/opkg/customfeeds.conf` (LuCI → System → Software → Configure opkg).
+- Plain OpenWrt: add `src/gz luci_amneziawg https://wansiedler.com/luci-proto-amneziawg-openwrt` to `/etc/opkg/customfeeds.conf` (LuCI → System → Software → Configure opkg).
 
 The feed is signed. If `opkg update` reports a signature error for it, install the key once:
 
 ```sh
-wget -qO /tmp/key-build.pub https://wansiedler.github.io/luci-proto-amneziawg-openwrt/key-build.pub && opkg-key add /tmp/key-build.pub
+wget -qO /tmp/key-build.pub https://wansiedler.com/luci-proto-amneziawg-openwrt/key-build.pub && opkg-key add /tmp/key-build.pub
 ```
 
 ### Manual

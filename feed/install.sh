@@ -1,11 +1,11 @@
 #!/bin/sh
 # Adds the luci-proto-amneziawg opkg feed and installs the package.
 # Run on the router:
-#   wget -qO- https://wansiedler.github.io/luci-proto-amneziawg-openwrt/install.sh | sh
+#   wget -qO- https://wansiedler.com/luci-proto-amneziawg-openwrt/install.sh | sh
 set -eu
 
 FEED_NAME=luci_amneziawg
-FEED_URL=https://wansiedler.github.io/luci-proto-amneziawg-openwrt
+FEED_URL=https://wansiedler.com/luci-proto-amneziawg-openwrt
 FEED_CONF=/etc/opkg/customfeeds.conf
 KEY_FILE=/tmp/luci-amneziawg-feed.pub
 

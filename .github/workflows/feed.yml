@@ -1,7 +1,7 @@
 name: feed
 
 # Publishes an opkg feed of every released .ipk to GitHub Pages:
-#   https://wansiedler.github.io/luci-proto-amneziawg-openwrt/
+#   https://wansiedler.com/luci-proto-amneziawg-openwrt/
 on:
   release:
     types: [published]
