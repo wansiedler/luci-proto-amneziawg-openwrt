@@ -1,0 +1,91 @@
+name: feed
+
+# Publishes an opkg feed of every released .ipk to GitHub Pages:
+#   https://wansiedler.com/luci-proto-amneziawg-openwrt/
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  USIGN_COMMIT: c4c72b1b07945ee192361dc751291a7c98d6adcd
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' |
+          while read -r tag; do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.ipk' --dir site --skip-existing
+          done
+
+      - name: Build index
+        run: sh feed/make-index.sh site
+
+      - name: Sign index
+        env:
+          USIGN_SECRET_KEY: ${{ secrets.USIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$USIGN_SECRET_KEY" ]; then
+            echo "::warning::USIGN_SECRET_KEY not set, publishing an unsigned feed"
+            exit 0
+          fi
+          [ -f feed/key-build.pub ] || { echo "::error::feed/key-build.pub missing"; exit 1; }
+          curl -fsSL "https://github.com/openwrt/usign/archive/$USIGN_COMMIT.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/usign-$USIGN_COMMIT" -B "$RUNNER_TEMP/usign-build"
+          make -C "$RUNNER_TEMP/usign-build"
+          USIGN="$RUNNER_TEMP/usign-build/usign"
+          umask 077
+          printf '%s\n' "$USIGN_SECRET_KEY" > "$RUNNER_TEMP/key-build"
+          "$USIGN" -S -m site/Packages -s "$RUNNER_TEMP/key-build"
+          rm -f "$RUNNER_TEMP/key-build"
+          "$USIGN" -V -m site/Packages -p feed/key-build.pub
+          cp feed/key-build.pub site/key-build.pub
+
+      - name: Add install script and index page
+        run: |
+          set -euo pipefail
+          cp feed/install.sh site/install.sh
+          {
+            echo '<!doctype html><meta charset="utf-8"><title>luci-proto-amneziawg opkg feed</title>'
+            echo '<h1>luci-proto-amneziawg opkg feed</h1>'
+            echo '<p>OpenWrt 21.02 / GL.iNet 4.x. See <a href="https://github.com/wansiedler/luci-proto-amneziawg-openwrt#install">README</a>.</p><ul>'
+            for f in site/*; do n="${f#site/}"; echo "<li><a href=\"$n\">$n</a></li>"; done
+            echo '</ul>'
+          } > site/index.html
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
