@@ -22,6 +22,31 @@ The protocol form (`protocol/amneziawg.js`), ACL and menu are unchanged from ups
 
 ## Install
 
+### One command
+
+On the router (SSH):
+
+```sh
+wget -qO- https://wansiedler.github.io/luci-proto-amneziawg-openwrt/install.sh | sh
+```
+
+It adds the opkg feed below (and its signing key), runs `opkg update` and installs the package. Later versions then come with `opkg upgrade luci-proto-amneziawg`.
+
+### Custom feed (GL.iNet Applications → Plug-ins)
+
+Feed URL: `https://wansiedler.github.io/luci-proto-amneziawg-openwrt`
+
+- GL.iNet admin panel: Applications → Plug-ins → Manage Sources, add name `luci_amneziawg` and the URL above, Apply, Refresh, then install `luci-proto-amneziawg`.
+- Plain OpenWrt: add `src/gz luci_amneziawg https://wansiedler.github.io/luci-proto-amneziawg-openwrt` to `/etc/opkg/customfeeds.conf` (LuCI → System → Software → Configure opkg).
+
+The feed is signed. If `opkg update` reports a signature error for it, install the key once:
+
+```sh
+wget -qO /tmp/key-build.pub https://wansiedler.github.io/luci-proto-amneziawg-openwrt/key-build.pub && opkg-key add /tmp/key-build.pub
+```
+
+### Manual
+
 Download `luci-proto-amneziawg_*_all.ipk` from [Releases](../../releases), then:
 
 ```sh
@@ -49,6 +74,12 @@ The package is architecture independent (`Architecture: all`). No SDK needed:
 ```
 
 `luci-proto-amneziawg/Makefile` still works inside an OpenWrt 21.02 SDK feed.
+
+## Feed publishing
+
+`.github/workflows/feed.yml` runs on every published release (or by hand). It collects the `.ipk` of every release, builds `Packages`/`Packages.gz` with `feed/make-index.sh`, signs them with usign when the `USIGN_SECRET_KEY` secret is set, and deploys the result to GitHub Pages together with `feed/install.sh`.
+
+One-time setup: Settings → Pages → Source: GitHub Actions. For signing, generate a key pair (`usign -G -s key-build -p key-build.pub`, on any OpenWrt box), store `key-build` as the `USIGN_SECRET_KEY` secret and commit `key-build.pub` as `feed/key-build.pub`.
 
 ## Note
 
